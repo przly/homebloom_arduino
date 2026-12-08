@@ -1,0 +1,8 @@
+node_modules/
+dist/
+/profiles.json
+/profiles.json.tmp
+/profiles.json.bak-*
+/simulate-profiles.json
+/simulate-profiles.json.tmp
+/simulate-profiles.json.bak-*

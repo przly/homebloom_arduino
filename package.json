@@ -1,0 +1,28 @@
+{
+  "name": "arduino-servo-control",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "simulate": "node simulate.js",
+    "simulate:dev": "node --watch-path=index.html --watch-path=ui --watch-path=server.js --watch-path=simulate.js simulate.js --dev",
+    "presimulate": "npm run build",
+    "dev": "node --watch-path=server.js server.js --dev",
+    "build": "esbuild ui/controls.jsx --bundle --format=esm --minify --outfile=dist/controls.js && tailwindcss -i ui/styles.css -o dist/styles.css --minify",
+    "prestart": "npm run build",
+    "predev": "npm run build"
+  },
+  "dependencies": {
+    "@heroui/react": "^3.2.8",
+    "@heroui/styles": "^3.2.8",
+    "@tailwindcss/cli": "^4.3.5",
+    "esbuild": "^0.28.2",
+    "lucide-react": "^1.84.0",
+    "qrcode": "^1.5.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "serialport": "^13.0.0",
+    "tailwindcss": "^4.3.5"
+  }
+}

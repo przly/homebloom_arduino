@@ -1,0 +1,959 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Servo Control</title>
+<link rel="stylesheet" href="/ui/styles.css">
+<style>
+  :root {
+    --font-dashboard: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --text-caption: 0.8125rem;
+    --text-label: 0.875rem;
+    --text-section: 1rem;
+    --text-title: 1.75rem;
+    --dashboard-border: oklch(92.8% 0.006 264.531);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    --chart-raw: #71717a;
+    --chart-smoothed: #2563b0;
+    --chart-opening: #bc3651;
+    --chart-missing: #facc15;
+    --chart-missing-label: #171717;
+    --chart-grid: #d4d4dc;
+    --chart-axis: #52525b;
+  }
+  [data-theme="dark"], .dark {
+    --chart-raw: #a1a1aa;
+    --chart-smoothed: #72acf0;
+    --chart-opening: #fb8598;
+    --chart-missing-label: #fff;
+    --chart-grid: #484852;
+    --chart-axis: #bcbcc5;
+  }
+  body {
+    font-family: var(--font-dashboard);
+    line-height: 1.5;
+    margin: 0;
+    background-color: var(--background, #f5f5f5);
+    color: var(--foreground, #171717);
+  }
+
+  .dashboard {
+    padding: clamp(16px, 4vw, 48px);
+  }
+
+  .dashboard-header { margin-block-end: 24px; }
+  .arduino-port-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+  }
+  h1 { margin: 0; font-size: var(--text-title); font-weight: 700; line-height: 1.2; letter-spacing: -0.02em; }
+  h2 { margin: 0; font-size: var(--text-section); font-weight: 600; line-height: 1.25; }
+  .card h2 { font-size: 1.125rem; }
+  .app-connection > h2 { margin-block-end: 28px; }
+  .sensor-header h2 { margin-block-end: 36px; }
+  .servo-header { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 16px; }
+  .mode-controls { margin-inline-start: auto; }
+  .mode-controls .toggle-button-group__separator { background-color: var(--dashboard-border); opacity: 1; }
+  :is(#modeGroup, #modeGroup2) .toggle-button-group {
+    display: inline-grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    max-inline-size: 100%;
+    align-items: stretch;
+  }
+  :is(#modeGroup, #modeGroup2) .toggle-button {
+    min-inline-size: 0;
+    min-block-size: 40px;
+    block-size: auto;
+    padding-block: 8px;
+    padding-inline: clamp(6px, 2vw, 16px);
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: center;
+  }
+  :is(#modeGroup, #modeGroup2) .toggle-button[aria-pressed="true"] { font-weight: 700; }
+
+  .dashboard-grid, .dashboard-row, .control-stack { display: grid; gap: 24px; min-inline-size: 0; }
+  .dashboard-row { align-items: start; }
+  .control-stack[hidden] { display: none; }
+  .card {
+    min-width: 0;
+    background-color: var(--surface, #fff);
+    padding: 36px;
+    border: 0.5px solid var(--dashboard-border);
+    border-radius: 18px;
+  }
+  .label { font-size: var(--text-label); line-height: 1.5; color: var(--muted, #656565); }
+  .app-connection { display: grid; gap: 8px; justify-items: start; }
+  .app-connection canvas { border-radius: 8px; max-inline-size: 100%; height: auto; }
+  .app-connection code { overflow-wrap: anywhere; }
+  .app-connection select { max-inline-size: 100%; }
+  .arduino-connection { display: grid; gap: 36px; }
+  .arduino-ports { display: grid; gap: 16px; }
+  .arduino-port + .arduino-port { padding-block-start: 16px; border-block-start: 1px solid var(--dashboard-border); }
+  .arduino-port-details { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 16px; margin-block-start: 8px; font-size: var(--text-label); }
+  .arduino-port-details dt { color: var(--muted, #656565); }
+  .arduino-port-details dd { margin: 0; overflow-wrap: anywhere; }
+  .arduino-port-header .chip {
+    color: color-mix(in oklab, var(--chip-fg) 75%, var(--foreground));
+    max-inline-size: 100%;
+    block-size: auto;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .sensor-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 16px; }
+  .distance-chart { display: block; width: 100%; height: clamp(160px, 18vw, 200px); margin-block: 8px 12px; font-size: 0.75rem; }
+  .chart-legend { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chart-toggle { border-radius: 999px; cursor: pointer; }
+  .chart-toggle:focus-visible { outline: 2px solid var(--focus, #2563eb); outline-offset: 2px; }
+  .chart-chip-label { display: inline-flex; align-items: center; gap: 6px; }
+  .chart-chip-line { width: 12px; height: 2px; border-radius: 1px; }
+  :is(#showOutOfRange, #showOutOfRange2) [aria-pressed="true"] .chip { color: var(--chart-missing-label); }
+  :is(#chartStatus, #chartStatus2) { margin-block-start: 12px; font-size: var(--text-caption); }
+  :is(#closeCountdown, #closeCountdown2) { margin-inline-start: auto; text-align: end; }
+  :is(#closeCountdownValue, #closeCountdownValue2) { font-variant-numeric: tabular-nums; }
+  .countdown-track {
+    max-inline-size: 160px;
+    block-size: 4px;
+    margin-block-start: 6px;
+    border-radius: 999px;
+    background: var(--default);
+  }
+  :is(#closeCountdownBar, #closeCountdownBar2) {
+    block-size: 100%;
+    border-radius: inherit;
+    background: var(--muted);
+    transform: scaleX(1);
+    transform-origin: left;
+  }
+  :is(#closeCountdownBar, #closeCountdownBar2):dir(rtl) { transform-origin: right; }
+  @media (prefers-reduced-motion: no-preference) {
+    :is(#closeCountdownBar, #closeCountdownBar2) { transition: transform 50ms linear; }
+  }
+
+  .card:has(> .servo-header) { row-gap: 12px; }
+  .servo-position { text-align: center; margin-block: 24px 12px; }
+  :is(.distance-value, #openingPercent, #openingPercent2) { display: block; font-size: clamp(2.5rem, 7vw, 3.5rem); font-weight: 700; line-height: 1.1; }
+  :is(#angle, #angle2) { font-size: var(--text-section); line-height: 1.5; }
+  .servo-slider { padding-block: 8px; }
+  .servo-endpoints {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: center;
+    gap: 6px 8px;
+  }
+  .servo-endpoints :is(#slider, #slider2) { grid-column: 1 / -1; padding-block: 0; padding-inline: 2px; }
+  :is(#fullyOpenStatus, #fullyOpenStatus2) { justify-self: end; }
+  :is(#fullyOpenStatus, #fullyOpenStatus2), :is(#fullyClosedStatus, #fullyClosedStatus2) { min-inline-size: 0; }
+  .endpoint-button { min-block-size: 32px; max-inline-size: 100%; border-radius: 999px; cursor: pointer; }
+  .endpoint-button:focus-visible { outline: 2px solid var(--focus, #2563eb); outline-offset: 2px; }
+  .servo-endpoints .chip {
+    position: relative;
+    max-inline-size: 100%;
+    block-size: auto;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .servo-endpoints .chip__label { min-inline-size: 0; }
+  :is(#slider, #slider2) .slider__track { container-type: inline-size; }
+  :is(#slider, #slider2) .slider__thumb, :is(#slider, #slider2) .slider__fill {
+    left: auto !important;
+    right: auto !important;
+    inset-inline-start: 0 !important;
+  }
+  :is(#slider, #slider2) .slider__thumb { translate: calc(100cqw * var(--servo-progress)) 0; }
+  :is(#slider, #slider2) .slider__thumb:dir(rtl) {
+    translate: calc(-100cqw * var(--servo-progress)) 0;
+    transform: translate(50%, -50%) !important;
+  }
+  :is(#slider, #slider2) .slider__fill {
+    width: 100% !important;
+    scale: var(--servo-progress) 1;
+    transform-origin: left center;
+  }
+  :is(#slider, #slider2) .slider__fill:dir(rtl) { transform-origin: right center; }
+  @media (prefers-reduced-motion: no-preference) {
+    :is(#slider, #slider2)[data-following-servo] .slider__thumb { transition: translate 200ms linear; }
+    :is(#slider, #slider2)[data-following-servo] .slider__fill { transition: scale 200ms linear; }
+  }
+  .servo-settings { display: grid; gap: 16px; margin-block-start: 4px; }
+  .servo-settings, .servo-limit { padding-block-start: 16px; border-block-start: 1px solid var(--dashboard-border); }
+  .speed-presets { margin-block-start: 8px; }
+  .speed-presets .toggle-button-group { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; inline-size: 100%; }
+  .speed-presets .toggle-button { inline-size: 100%; min-inline-size: 0; padding-inline: 4px; white-space: normal; }
+  .speed-presets .toggle-button[aria-pressed="true"] { font-weight: 700; }
+  .servo-feedback:empty { position: absolute; }
+  .servo-limit { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .servo-limit input { margin-inline-start: auto; }
+  .servo-limit input, .limit-values input { inline-size: 5em; border: 1px solid var(--dashboard-border); border-radius: 6px; padding: 6px; }
+  :is(#dist, #dist2), :is(#angle, #angle2), :is(#openingPercent, #openingPercent2), :is(#chartStatus, #chartStatus2), .limit-values input {
+    font-variant-numeric: tabular-nums;
+  }
+  .limit-values { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 16px; margin-block-start: 36px; }
+  .limit-values > div { display: grid; justify-items: start; gap: 4px; }
+  .limit-values > div:last-child { margin-inline-start: auto; justify-items: end; }
+  .endpoint-label:not([hidden]) { display: inline-flex; align-items: center; gap: 6px; }
+  :is(#distanceLimits, #distanceLimits2) { align-self: start; gap: 0; }
+  :is(#proximityRange, #proximityRange2) { padding-block: 6px 0; }
+  :is(#proximityRange, #proximityRange2) .slider { grid-template-areas: "track track"; row-gap: 0; }
+  :is(#limitFeedback, #limitFeedback2):not(:empty) { margin-block-start: 8px; }
+
+  @media (min-width: 840px) {
+    .dashboard-row:has(> :nth-child(2):not([hidden])) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+</style>
+</head>
+<body>
+  <main class="dashboard">
+    <header class="dashboard-header">
+      <h1>Servo Control</h1>
+    </header>
+    <div class="dashboard-grid">
+      <div class="dashboard-row">
+        <section class="card arduino-connection" aria-labelledby="arduinoConnectionHeading">
+          <h2 id="arduinoConnectionHeading">Arduino connections</h2>
+          <div id="status" aria-live="polite"></div>
+        </section>
+        <section class="card app-connection" aria-labelledby="appConnectionHeading">
+          <h2 id="appConnectionHeading">Connect The Garden App</h2>
+          <p class="label">In the app, choose Scan QR code. Keep your phone and server on the same Wi-Fi.</p>
+          <label id="connectionAddressPicker" class="label" hidden>
+            Server address
+            <select id="connectionAddress"></select>
+          </label>
+          <canvas id="connectionQR" role="img" aria-label="Garden server connection QR code" hidden></canvas>
+          <div class="label" role="status" id="connectionStatus">Loading server address…</div>
+        </section>
+      </div>
+      <div class="dashboard-row">
+        <section class="card" aria-labelledby="distanceHeading">
+          <div class="sensor-header">
+            <div>
+              <h2 id="distanceHeading">Distance sensor</h2>
+              <div id="dist" class="distance-value">—</div>
+            </div>
+            <div class="label" id="closeCountdown">
+              Close timer <strong id="closeCountdownValue">0.75 s</strong>
+              <div class="countdown-track" aria-hidden="true"><div id="closeCountdownBar"></div></div>
+            </div>
+          </div>
+          <canvas id="distanceChart" class="distance-chart" role="img" aria-label="Raw and smoothed distance, out-of-range reports, the opposite flower’s opening over the last 30 seconds, and proximity thresholds"></canvas>
+          <div class="chart-legend" role="group" aria-label="Chart lines">
+            <div id="showRawDistance" data-color="--chart-raw">Raw distance</div>
+            <div id="showSmoothedDistance" data-color="--chart-smoothed">Smoothed distance</div>
+            <div id="showFlowerOpening" data-color="--chart-opening">Flower 2 opening</div>
+            <div id="showOutOfRange" data-color="--chart-missing">Out of range</div>
+          </div>
+          <div class="label" id="chartStatus" role="status"></div>
+        </section>
+        <section class="card" id="flower2Sensor" hidden aria-labelledby="distanceHeading2">
+          <div class="sensor-header">
+            <div>
+              <h2 id="distanceHeading2">Distance sensor</h2>
+              <div id="dist2" class="distance-value">—</div>
+            </div>
+            <div class="label" id="closeCountdown2">
+              Close timer <strong id="closeCountdownValue2">0.75 s</strong>
+              <div class="countdown-track" aria-hidden="true"><div id="closeCountdownBar2"></div></div>
+            </div>
+          </div>
+          <canvas id="distanceChart2" class="distance-chart" role="img" aria-label="Raw and smoothed distance, out-of-range reports, the opposite flower’s opening over the last 30 seconds, and proximity thresholds"></canvas>
+          <div class="chart-legend" role="group" aria-label="Chart lines">
+            <div id="showRawDistance2" data-color="--chart-raw">Raw distance</div>
+            <div id="showSmoothedDistance2" data-color="--chart-smoothed">Smoothed distance</div>
+            <div id="showFlowerOpening2" data-color="--chart-opening">Flower 1 opening</div>
+            <div id="showOutOfRange2" data-color="--chart-missing">Out of range</div>
+          </div>
+          <div class="label" id="chartStatus2" role="status"></div>
+        </section>
+      </div>
+      <div class="dashboard-row">
+        <div class="control-stack">
+          <section class="card" aria-labelledby="servoHeading">
+            <div class="servo-header">
+              <h2 id="servoHeading">Servo controls</h2>
+              <div id="modeGroup" class="mode-controls"></div>
+            </div>
+            <div class="servo-position">
+              <span id="openingPercent">—</span>
+              <div id="angle">—</div>
+            </div>
+            <div class="servo-endpoints">
+              <div id="fullyClosedStatus"></div>
+              <div id="fullyOpenStatus"></div>
+              <div id="slider" class="servo-slider"></div>
+            </div>
+            <div class="servo-settings">
+              <div class="speed">
+                <div>Servo speed</div>
+                <div id="servoSpeed" class="speed-presets"></div>
+                <div id="speedHint" class="label" role="status">Waiting for servo telemetry.</div>
+              </div>
+              <div class="servo-limit">
+                <label for="servoLimit">Maximum opening (°)</label>
+                <input id="servoLimit" type="number" aria-describedby="servoFeedback" min="1" max="180" step="1" value="120" required>
+              </div>
+            </div>
+            <div id="servoFeedback" class="label servo-feedback" role="status"></div>
+          </section>
+          <section id="distanceLimits" class="card" aria-labelledby="proximityHeading" hidden>
+            <h2 id="proximityHeading">Proximity settings</h2>
+            <div id="distanceFields" class="limit-values">
+              <div>
+                <label class="label endpoint-label" for="openDistance"><span data-endpoint-icon="open"></span>Fully open (cm)</label>
+                <input id="openDistance" type="number" min="1" step="1" required aria-describedby="limitFeedback">
+              </div>
+              <div>
+                <label class="label endpoint-label" for="closedDistance"><span data-endpoint-icon="closed"></span>Fully closed (cm)</label>
+                <input id="closedDistance" type="number" min="1" step="1" required aria-describedby="limitFeedback">
+              </div>
+            </div>
+            <div id="proximityRange" class="servo-slider"></div>
+            <div id="limitFeedback" class="label" role="status"></div>
+          </section>
+        </div>
+        <div class="control-stack" id="flower2Controls" hidden>
+          <section class="card" aria-labelledby="servoHeading2">
+            <div class="servo-header">
+              <h2 id="servoHeading2">Servo controls</h2>
+              <div id="modeGroup2" class="mode-controls"></div>
+            </div>
+            <div class="servo-position">
+              <span id="openingPercent2">—</span>
+              <div id="angle2">—</div>
+            </div>
+            <div class="servo-endpoints">
+              <div id="fullyClosedStatus2"></div>
+              <div id="fullyOpenStatus2"></div>
+              <div id="slider2" class="servo-slider"></div>
+            </div>
+            <div class="servo-settings">
+              <div class="speed">
+                <div>Servo speed</div>
+                <div id="servoSpeed2" class="speed-presets"></div>
+                <div id="speedHint2" class="label" role="status">Waiting for servo telemetry.</div>
+              </div>
+              <div class="servo-limit">
+                <label for="servoLimit2">Maximum opening (°)</label>
+                <input id="servoLimit2" type="number" aria-describedby="servoFeedback2" min="1" max="180" step="1" value="120" required>
+              </div>
+            </div>
+            <div id="servoFeedback2" class="label servo-feedback" role="status"></div>
+          </section>
+          <section id="distanceLimits2" class="card" aria-labelledby="proximityHeading2" hidden>
+            <h2 id="proximityHeading2">Proximity settings</h2>
+            <div id="distanceFields2" class="limit-values">
+              <div>
+                <label class="label endpoint-label" for="openDistance2"><span data-endpoint-icon="open"></span>Fully open (cm)</label>
+                <input id="openDistance2" type="number" min="1" step="1" required aria-describedby="limitFeedback2">
+              </div>
+              <div>
+                <label class="label endpoint-label" for="closedDistance2"><span data-endpoint-icon="closed"></span>Fully closed (cm)</label>
+                <input id="closedDistance2" type="number" min="1" step="1" required aria-describedby="limitFeedback2">
+              </div>
+            </div>
+            <div id="proximityRange2" class="servo-slider"></div>
+            <div id="limitFeedback2" class="label" role="status"></div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </main>
+<script type="module">
+  import {
+    mountAppConnection, mountChartToggle, mountControls, mountEndpointChip, mountModeGroup,
+    mountProximitySlider, mountSlider, mountSpeedPresets, mountArduinoStatus,
+  } from "/ui/controls.js";
+  mountControls();
+  mountAppConnection();
+  const pageRevision = '__PAGE_REVISION__';
+  const $ = id => document.getElementById(id);
+  const renderStatus = mountArduinoStatus($('status'));
+  let ports = [];
+  let serverOffline = false;
+  let renderedStatus;
+
+  function showPortStatus() {
+    const next = JSON.stringify([ports, serverOffline]);
+    if (next === renderedStatus) return;
+    renderedStatus = next;
+    renderStatus(ports, serverOffline);
+  }
+
+  showPortStatus();
+  const DISTANCE_WINDOW_MS = 30000;
+  const MAX_DISTANCE_CM = 300;
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+
+  function openingFraction(angle, flowerAngles) {
+    return Math.max(0, Math.min(1, (angle - flowerAngles.closed) / (flowerAngles.open - flowerAngles.closed)));
+  }
+
+  function smoothDistance(samples) {
+    const points = [];
+    let recent = [];
+    let previous = null;
+    let gap = false;
+    for (const [time, cm] of samples) {
+      if (cm < 0) {
+        points.push({ time, outOfRange: true });
+        gap = true;
+        continue;
+      }
+      const newSegment = gap || !previous || time - previous.time > 900;
+      if (newSegment) recent = [];
+      recent.push(cm);
+      if (recent.length > 5) recent.shift();
+      const sorted = [...recent].sort((a, b) => a - b);
+      const mid = Math.floor(sorted.length / 2);
+      const median = (sorted[mid] + sorted[Math.floor((sorted.length - 1) / 2)]) / 2;
+      const value = newSegment ? median : previous.cm + 0.45 * (median - previous.cm);
+      previous = { time, cm: value, newSegment };
+      points.push(previous);
+      gap = false;
+    }
+    return points;
+  }
+
+  function mountDistanceChart(suffix) {
+    const chart = $('distanceChart' + suffix);
+    const chartStatus = $('chartStatus' + suffix);
+    const chartContext = chart.getContext('2d');
+    const traceVisibility = {
+      showRawDistance: true,
+      showSmoothedDistance: true,
+      showOutOfRange: true,
+      showFlowerOpening: true,
+    };
+    let distanceSamples = [];
+    let openingSamples = [];
+    let chartTraces = {};
+    let flowerAngles = { open: 120, closed: 0 };
+    let chartLimits = null;
+    let chartFrame = null;
+    let chartInView = true;
+
+    function updateChartData(now) {
+      distanceSamples = distanceSamples.filter(([time]) => now - time <= DISTANCE_WINDOW_MS);
+      openingSamples = openingSamples.filter(([time]) => now - time <= DISTANCE_WINDOW_MS);
+      chartTraces = {
+        smoothed: smoothDistance(distanceSamples)
+          .map(({ time, cm, newSegment, outOfRange }) => ({
+            time, fraction: outOfRange ? 1 : cm / MAX_DISTANCE_CM, newSegment, outOfRange,
+          })),
+        opening: openingSamples.map(([time, angle]) => ({ time, fraction: openingFraction(angle, flowerAngles) })),
+        raw: distanceSamples.map(([time, cm]) => ({ time, fraction: cm / MAX_DISTANCE_CM })),
+        outOfRange: distanceSamples.filter(([, cm]) => cm < 0).map(([time]) => time),
+      };
+      const recentSamples = distanceSamples.filter(([time]) => now - time <= 1000);
+      const validCount = recentSamples.filter(([, cm]) => cm >= 0).length;
+      let message;
+      if (serverOffline) {
+        message = 'Cannot reach the servo server.';
+      } else if (!distanceSamples.length) {
+        message = 'Waiting for Arduino readings.';
+      } else if (!recentSamples.length) {
+        message = 'No recent readings from the Arduino.';
+      } else {
+        message = `${validCount} of ${recentSamples.length} reports had a distance reading in the last second.`;
+      }
+      if (chartStatus.textContent !== message) chartStatus.textContent = message;
+    }
+
+    function queueChartFrame() {
+      if (!chartContext || !chartInView || chartFrame !== null) return;
+      chartFrame = requestAnimationFrame(now => {
+        chartFrame = null;
+        drawDistance(now);
+        if (!reducedMotion.matches && Object.values(traceVisibility).some(Boolean)
+            && now - distanceSamples.at(-1)?.[0] < DISTANCE_WINDOW_MS) queueChartFrame();
+      });
+    }
+
+    function drawDistance(now) {
+      const { width, height } = chart.getBoundingClientRect();
+      const scale = window.devicePixelRatio || 1;
+      const pixelWidth = Math.round(width * scale), pixelHeight = Math.round(height * scale);
+      if (chart.width !== pixelWidth || chart.height !== pixelHeight) {
+        chart.width = pixelWidth;
+        chart.height = pixelHeight;
+      }
+      const ctx = chartContext;
+      ctx.setTransform(scale, 0, 0, scale, 0, 0);
+      ctx.clearRect(0, 0, width, height);
+      const left = 54, right = width - 46, top = 12, bottom = height - 26;
+      if (right <= left) return;
+      const maxCm = MAX_DISTANCE_CM;
+      const palette = getComputedStyle(chart);
+      ctx.font = `${palette.fontSize} ${palette.fontFamily}`;
+      const color = token => palette.getPropertyValue(token).trim();
+      ctx.fillStyle = color('--chart-axis');
+      ctx.strokeStyle = color('--chart-grid');
+      ctx.lineWidth = 1;
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'right';
+      for (let cm = 0; cm <= maxCm; cm += 100) {
+        const y = bottom - cm / maxCm * (bottom - top);
+        ctx.fillText(cm + ' cm', left - 6, y);
+        ctx.beginPath();
+        ctx.moveTo(left, y);
+        ctx.lineTo(right, y);
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      for (let seconds = 0; seconds <= 30; seconds += 5) {
+        const x = right - seconds * 1000 / DISTANCE_WINDOW_MS * (right - left);
+        ctx.moveTo(x, top);
+        ctx.lineTo(x, bottom);
+      }
+      ctx.stroke();
+      ctx.textAlign = 'center';
+      ctx.fillText('−30 s', left, height - 10);
+      ctx.fillText('−15 s', (left + right) / 2, height - 10);
+      ctx.fillText('Now', right, height - 10);
+
+      ctx.fillStyle = color('--chart-opening');
+      ctx.textAlign = 'left';
+      for (const percent of [0, 50, 100]) {
+        ctx.fillText(percent + '%', right + 6, bottom - percent / 100 * (bottom - top));
+      }
+
+      const xAt = time => right - Math.max(0, now - time) / DISTANCE_WINDOW_MS * (right - left);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(left, 0, right - left, bottom + 2);
+      ctx.clip();
+      if (chartLimits) {
+        ctx.strokeStyle = color('--chart-opening');
+        ctx.lineWidth = 0.5;
+        ctx.setLineDash([1, 3]);
+        ctx.beginPath();
+        for (const cm of [chartLimits.open, chartLimits.closed]) {
+          if (cm > maxCm) continue;
+          const y = bottom - cm / maxCm * (bottom - top);
+          ctx.moveTo(left, y);
+          ctx.lineTo(right, y);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      function drawLine(samples, color, lineWidth = 2) {
+        ctx.fillStyle = ctx.strokeStyle = color;
+        ctx.lineWidth = lineWidth;
+        let previous = null;
+        const solid = new Path2D(), dotted = new Path2D(), dots = new Path2D();
+        let previousPath = null;
+        for (const { time, fraction, newSegment, outOfRange } of samples) {
+          if (fraction < 0) {
+            previous = null;
+            previousPath = null;
+            continue;
+          }
+          const x = xAt(time);
+          const y = outOfRange ? top - 5.5 : bottom - fraction * (bottom - top);
+          const missingEcho = outOfRange || previous?.outOfRange;
+          if (previous && time - previous.time <= 900 && (missingEcho || !newSegment)) {
+            const path = missingEcho ? dotted : solid;
+            if (path !== previousPath) path.moveTo(previous.x, previous.y);
+            path.lineTo(x, y);
+            previousPath = path;
+          } else {
+            previousPath = null;
+            if (!outOfRange) {
+              dots.moveTo(x + 2, y);
+              dots.arc(x, y, 2, 0, 2 * Math.PI);
+            }
+          }
+          previous = { time, x, y, outOfRange };
+        }
+        ctx.stroke(solid);
+        ctx.setLineDash([2, 3]);
+        ctx.stroke(dotted);
+        ctx.setLineDash([]);
+        ctx.fill(dots);
+      }
+
+      if (traceVisibility.showSmoothedDistance) {
+        drawLine(chartTraces.smoothed ?? [], color('--chart-smoothed'));
+      }
+      if (traceVisibility.showFlowerOpening) {
+        drawLine(chartTraces.opening ?? [], color('--chart-opening'), 1);
+      }
+      if (traceVisibility.showRawDistance) {
+        drawLine(chartTraces.raw ?? [], color('--chart-raw'), 1);
+      }
+      if (traceVisibility.showOutOfRange) {
+        ctx.fillStyle = color('--chart-missing');
+        const markers = new Path2D();
+        for (const time of chartTraces.outOfRange ?? []) {
+          markers.rect(xAt(time) - 1.5, top - 8, 3, 5);
+        }
+        ctx.fill(markers);
+      }
+      ctx.restore();
+    }
+    new IntersectionObserver(([entry]) => {
+      chartInView = entry.isIntersecting;
+      if (chartInView) queueChartFrame();
+    }).observe(chart);
+    new ResizeObserver(queueChartFrame).observe(chart);
+    for (const id of Object.keys(traceVisibility)) {
+      mountChartToggle($(id + suffix), visible => {
+        traceVisibility[id] = visible;
+        queueChartFrame();
+      });
+    }
+
+    return {
+      setHistory(distance, motorHistory, now) {
+        distanceSamples = distance.map(([age, cm]) => [now - age, cm]);
+        openingSamples = motorHistory.filter(([, , angle]) => Number.isFinite(angle))
+          .map(([age, , angle]) => [now - age, angle]);
+      },
+      setLimits(limits, angles) {
+        chartLimits = limits;
+        flowerAngles = angles;
+        queueChartFrame();
+      },
+      update(now) {
+        updateChartData(now);
+        queueChartFrame();
+      },
+    };
+  }
+
+  function animateReadout(render) {
+    let displayed = null;
+    let target = null;
+    let frameId = null;
+
+    return function update(value, animate = true) {
+      const interpolate = animate && Number.isFinite(value) && Number.isFinite(displayed) && !reducedMotion.matches;
+      if (interpolate && frameId !== null && target === value) return;
+      if (frameId !== null) cancelAnimationFrame(frameId);
+      frameId = null;
+      target = value;
+      if (!interpolate || displayed === value) {
+        displayed = value;
+        render(value);
+        return;
+      }
+
+      const from = displayed;
+      const startedAt = performance.now();
+      function frame(now) {
+        // Match the dashboard's 200 ms telemetry interval.
+        const progress = reducedMotion.matches ? 1 : Math.min(1, (now - startedAt) / 200);
+        displayed = progress === 1 ? value : from + (value - from) * progress;
+        render(displayed);
+        frameId = progress < 1 ? requestAnimationFrame(frame) : null;
+      }
+      frameId = requestAnimationFrame(frame);
+    };
+  }
+
+  function mountFlowerControls(suffix, chart, sourceChart) {
+    const element = id => $(id + suffix);
+    const label = element('angle'), dist = element('dist');
+    const servoFeedback = element('servoFeedback');
+    let flowerAngles = { open: 120, closed: 0 };
+    const controlUrl = url => suffix ? url + '&flower=2' : url;
+
+    const closeCountdownValue = element('closeCountdownValue');
+    const closeCountdownBar = element('closeCountdownBar');
+    const CLOSE_COUNTDOWN_DURATION_MS = 750;
+    let closeCountdownTick;
+
+    function syncCloseCountdown(remainingMs) {
+      clearTimeout(closeCountdownTick);
+      if (!Number.isFinite(remainingMs)) {
+        closeCountdownValue.textContent = (CLOSE_COUNTDOWN_DURATION_MS / 1000).toFixed(2) + ' s';
+        closeCountdownBar.style.transform = 'scaleX(1)';
+        return;
+      }
+      const deadline = performance.now() + remainingMs;
+      function tick() {
+        const remaining = Math.max(0, deadline - performance.now());
+        closeCountdownValue.textContent = (Math.ceil(remaining / 10) / 100).toFixed(2) + ' s';
+        closeCountdownBar.style.transform = `scaleX(${Math.min(1, remaining / CLOSE_COUNTDOWN_DURATION_MS)})`;
+        if (remaining > 0) closeCountdownTick = setTimeout(tick, Math.min(50, remaining));
+      }
+      tick();
+    }
+    let controlRevision = 0;
+    let pending = null, busy = false;
+    const selectMode = mountModeGroup(element('modeGroup'), changeMode);
+
+    const openingPercent = element('openingPercent');
+    const renderDistance = animateReadout(cm => {
+      const reading = cm === null ? 'out of range' : Math.round(cm) + ' cm';
+      if (dist.textContent !== reading) dist.textContent = reading;
+    });
+    const renderAngle = animateReadout(angle => {
+      const degrees = Math.round(angle) + '°';
+      if (label.textContent !== degrees) label.textContent = degrees;
+      const opening = openingFraction(angle, flowerAngles);
+      const percentage = Math.round(opening * 100) + '% open';
+      if (openingPercent.textContent !== percentage) openingPercent.textContent = percentage;
+      setFullyOpen(opening === 1);
+      setFullyClosed(opening === 0);
+    });
+
+    function showAngle(angle, fromTelemetry = false) {
+      slider.setValue(angle, fromTelemetry);
+      renderAngle(angle, fromTelemetry);
+    }
+
+    async function post(url) {
+      try {
+        const r = await fetch(controlUrl(url), { method: 'POST' });
+        if (!r.ok) {
+          servoFeedback.textContent = (await r.text()) + ' Try again.';
+        } else {
+          servoFeedback.textContent = '';
+        }
+        return r.ok;
+      } catch (error) {
+        servoFeedback.textContent = 'Could not reach the server. Check your connection and try again.';
+        return false;
+      }
+    }
+
+    async function sendControl(url) {
+      controlRevision++;
+      pending = url;
+      if (busy) return;
+      busy = true;
+      while (pending) {
+        const next = pending;
+        pending = null;
+        await post(next);
+      }
+      busy = false;
+    }
+
+    function setAngle(a, preview = true) {
+      a = Math.min(servoLimit, Number(a));
+      selectMode('manual');
+      if (preview) showAngle(a);
+      sendControl('/angle?value=' + a);
+    }
+
+    let servoLimit = 120;
+    const slider = mountSlider(element('slider'), {
+      label: 'Servo angle', min: 0, max: servoLimit, initial: 90, onChange: setAngle, smoothTelemetry: true,
+    });
+    const setFullyOpen = mountEndpointChip(element('fullyOpenStatus'), 'open', () => setAngle(flowerAngles.open, false));
+    const setFullyClosed = mountEndpointChip(element('fullyClosedStatus'), 'closed', () => setAngle(flowerAngles.closed, false));
+    setFullyOpen(false);
+    setFullyClosed(false);
+    const limitInput = element('servoLimit');
+    let limitSaving = false;
+    let limitEdited = false;
+    let pendingServoLimit = null;
+    limitInput.addEventListener('input', () => {
+      limitEdited = true;
+      limitInput.removeAttribute('aria-invalid');
+      servoFeedback.textContent = '';
+    });
+    limitInput.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.isComposing) {
+        event.preventDefault();
+        limitInput.blur();
+      }
+    });
+    limitInput.addEventListener('blur', async () => {
+      if (!limitEdited) return;
+      if (!limitInput.validity.valid) {
+        limitInput.setAttribute('aria-invalid', 'true');
+        servoFeedback.textContent = 'Enter a whole angle from 1° to 180°.';
+        return;
+      }
+      pendingServoLimit = limitInput.valueAsNumber;
+      if (limitSaving) return;
+      limitSaving = true;
+      try {
+        while (pendingServoLimit !== null) {
+          const submitted = pendingServoLimit;
+          pendingServoLimit = null;
+          if (await post('/servo-limit?value=' + submitted) && limitInput.valueAsNumber === submitted) {
+            limitEdited = false;
+          }
+        }
+      } finally {
+        limitSaving = false;
+      }
+    });
+    function updateServoLimit(state) {
+      servoLimit = state.servoLimit;
+      slider.setMax(servoLimit);
+      if (!limitEdited && !limitSaving && limitInput.valueAsNumber !== servoLimit) limitInput.value = servoLimit;
+    }
+    function changeMode(mode) {
+      selectMode(mode);
+      sendControl('/mode?value=' + mode);
+    }
+
+    const limitsSection = element('distanceLimits');
+    const openDistance = element('openDistance'), closedDistance = element('closedDistance');
+    const limitFeedback = element('limitFeedback');
+    let editingDistanceFields = false;
+    const distanceFields = element('distanceFields');
+    function clearDistanceError() {
+      openDistance.removeAttribute('aria-invalid');
+      closedDistance.removeAttribute('aria-invalid');
+      limitFeedback.textContent = '';
+    }
+
+    distanceFields.addEventListener('input', () => {
+      editingDistanceFields = true;
+      clearDistanceError();
+    });
+    distanceFields.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.isComposing) {
+        event.preventDefault();
+        event.target.blur();
+      }
+    });
+    distanceFields.addEventListener('focusout', event => {
+      if (!editingDistanceFields) return;
+      const invalid = [openDistance, closedDistance].find(field => !field.validity.valid);
+      if (invalid) {
+        invalid.setAttribute('aria-invalid', 'true');
+        limitFeedback.textContent = 'Enter a whole number of centimeters of at least 1.';
+        return;
+      }
+      const limits = { open: openDistance.valueAsNumber, closed: closedDistance.valueAsNumber };
+      if (limits.open === limits.closed) {
+        event.target.setAttribute('aria-invalid', 'true');
+        limitFeedback.textContent = 'Enter two different distances.';
+        return;
+      }
+      previewProximityLimits(limits);
+      saveProximityLimits();
+    });
+
+    let draftLimits = null;
+    let pendingLimits = null;
+    let savingLimits = false;
+    const setProximityLimits = mountProximitySlider(element('proximityRange'), previewProximityLimits, saveProximityLimits);
+    function previewProximityLimits(limits) {
+      editingDistanceFields = false;
+      clearDistanceError();
+      draftLimits = limits;
+      showProximityLimits(limits);
+    }
+    function showProximityLimits(limits) {
+      sourceChart.setLimits(limits, flowerAngles);
+      setProximityLimits(limits);
+      if (!editingDistanceFields) {
+        if (openDistance.valueAsNumber !== limits.open) openDistance.value = limits.open;
+        if (closedDistance.valueAsNumber !== limits.closed) closedDistance.value = limits.closed;
+      }
+    }
+    async function saveProximityLimits() {
+      if (!draftLimits) return;
+      pendingLimits = draftLimits;
+      if (savingLimits) return;
+      savingLimits = true;
+      while (pendingLimits) {
+        const submitted = pendingLimits;
+        pendingLimits = null;
+        try {
+          const response = await fetch(controlUrl('/distance-limits?' + new URLSearchParams(submitted)), { method: 'POST' });
+          if (response.ok) {
+            if (draftLimits === submitted) draftLimits = null;
+          } else if (draftLimits === submitted) {
+            limitFeedback.textContent = await response.text();
+          }
+        } catch (error) {
+          if (draftLimits === submitted) limitFeedback.textContent = 'Could not save distances. Check your connection and try again.';
+        }
+      }
+      savingLimits = false;
+    }
+
+    const speedHint = element('speedHint');
+    const setSpeedPreset = mountSpeedPresets(element('servoSpeed'), value => post('/speed?value=' + value));
+    setSpeedPreset(null);
+
+    selectMode('auto');
+    return {
+      revision: () => busy ? null : controlRevision,
+      offline() {
+        setSpeedPreset(null);
+        const message = 'Reconnect to the server to adjust speed.';
+        if (speedHint.textContent !== message) speedHint.textContent = message;
+        syncCloseCountdown(null);
+      },
+      update(state, drivenMotor, revision, now) {
+        chart.setHistory(state?.distance ?? [], drivenMotor?.distance ?? [], now);
+        syncCloseCountdown(drivenMotor?.closeRemainingMs);
+        if (!state) return;
+        if (Number.isFinite(state.cm)) renderDistance(state.cm < 0 ? null : state.cm);
+        const supportsSpeed = Number.isFinite(state.speed);
+        setSpeedPreset(supportsSpeed ? state.speed : null);
+        const speedMessage = supportsSpeed ? '' : state.cm === null
+          ? 'Waiting for servo telemetry.'
+          : 'Upload the updated Arduino sketch to enable speed control.';
+        if (speedHint.textContent !== speedMessage) speedHint.textContent = speedMessage;
+        if (state.flowerAngles) flowerAngles = state.flowerAngles;
+        if (Number.isFinite(state.servoLimit)) updateServoLimit(state);
+        if (!busy && controlRevision === revision) {
+          selectMode(state.mode);
+          if (!slider.isDragging()) showAngle(state.angle, true);
+        }
+        if (state.limits) {
+          limitsSection.hidden = false;
+          showProximityLimits(draftLimits ?? state.limits);
+        }
+      },
+      draw: now => chart.update(now),
+    };
+  }
+
+  const firstChart = mountDistanceChart('');
+  const secondChart = mountDistanceChart('2');
+  const first = mountFlowerControls('', firstChart, secondChart);
+  const second = mountFlowerControls('2', secondChart, firstChart);
+  const flower2Sensor = $('flower2Sensor');
+  const flower2Controls = $('flower2Controls');
+
+  async function poll() {
+    const firstRevision = first.revision();
+    const secondRevision = second.revision();
+    try {
+      const response = await fetch('/state');
+      if (!response.ok) throw new Error('Unable to load Arduino state');
+      const state = await response.json();
+      if (state.revision && state.revision !== pageRevision) {
+        location.reload();
+        return;
+      }
+      const now = performance.now();
+      serverOffline = false;
+      ports = state.ports ?? [];
+      showPortStatus();
+      first.update(state, state.flower2, firstRevision, now);
+      flower2Sensor.hidden = flower2Controls.hidden = !state.flower2;
+      if (!state.flower2) $('distanceLimits2').hidden = true;
+      second.update(state.flower2, state, secondRevision, now);
+    } catch (error) {
+      serverOffline = true;
+      showPortStatus();
+      first.offline();
+      second.offline();
+    }
+    const now = performance.now();
+    first.draw(now);
+    second.draw(now);
+    setTimeout(poll, 200);
+  }
+  poll();
+</script>
+</body>
+</html>
