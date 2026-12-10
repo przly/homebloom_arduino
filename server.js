@@ -22,6 +22,12 @@ const SERIAL_BAUD_RATE = 115200;
 const SERIAL_BOOT_MS = 2000;
 const SERIAL_RETRY_MS = 1000;
 const DEMO_STEP_MS = 4000;
+// Demo mode starts by itself after this long with nobody near a sensor and no dashboard input.
+// The dashboard can change it while the server runs.
+const DEFAULT_DEMO_IDLE_MS = 10_000;
+const MAX_DEMO_IDLE_SECONDS = 3600;
+// Consecutive readings inside the proximity range that count as someone approaching.
+const APPROACH_READINGS = 3;
 const PROFILE_BODY_LIMIT = 3 * 1024 * 1024;
 const PROFILE_ONLINE_MS = 15_000;
 const PROFILE_EXPIRY_MS = 10 * 60_000;
@@ -416,13 +422,13 @@ function createFlowerController(writeCommand, isConnected) {
     return { ...summary(), distance: distanceSnapshot(now), flowerAngles, closeRemainingMs };
   }
 
-  function handleRequest(request, response, { pathname, searchParams }, ports, second, profileNamesByFlower, demo = false) {
+  function handleRequest(request, response, { pathname, searchParams }, ports, second, profileNamesByFlower, demoState = {}) {
     if (request.method === 'GET' && pathname === '/state') {
       const now = performance.now();
       const secondState = second?.snapshot(now);
       const flower2 = secondState?.cm != null ? secondState : undefined;
       return reply(response, 200, JSON.stringify({
-        ...snapshot(now), revision, flower2, ports, profileNames: profileNamesByFlower(), demo,
+        ...snapshot(now), revision, flower2, ports, profileNames: profileNamesByFlower(), ...demoState,
       }), 'application/json');
     }
     if (request.method !== 'POST') return reply(response, 404, 'Not found');
@@ -585,11 +591,55 @@ export function createServoServer(arduino, profilesFile = DEFAULT_PROFILES_FILE,
   const second = createFlowerController(command => writeSerial(secondArduino, '2:' + command), () => secondArduino.isOpen);
   const boards = [...new Set([arduino, secondArduino])];
   const demo = createDemo(() => second.summary().cm === null ? [first] : [first, second]);
+  let lastActivity = Date.now();
+  let demoIdleMs = DEFAULT_DEMO_IDLE_MS;
+  const recentReadings = [[], []];
+
+  // Someone inside a sensor's proximity range (the range of the flower it opens)
+  // counts as activity and ends the demo.
+  function watchForApproach(sensor, cm, drivenFlower) {
+    if (cm === undefined) return;
+    const readings = recentReadings[sensor];
+    readings.push(cm);
+    if (readings.length > APPROACH_READINGS) readings.shift();
+    const { open, closed } = drivenFlower.summary().limits;
+    const farthest = Math.max(open, closed);
+    if (readings.length < APPROACH_READINGS || !readings.every(value => value >= 0 && value < farthest)) return;
+    lastActivity = Date.now();
+    if (demo.active) {
+      demo.stop();
+      console.log('Someone approached flower ' + (sensor + 1) + ': demo mode off');
+    }
+  }
+
+  function demoState() {
+    return { demo: demo.active, demoStartsInMs: demoStartsIn(), demoDelaySeconds: demoIdleMs / 1000 };
+  }
+
+  // Time left before the demo starts by itself, or null while it runs or no flower reports.
+  function demoStartsIn() {
+    if (demo.active || first.summary().cm === null) return null;
+    return Math.max(0, demoIdleMs - (Date.now() - lastActivity));
+  }
+
+  const idleCheck = setInterval(() => {
+    if (demo.active || first.summary().cm === null || Date.now() - lastActivity < demoIdleMs) return;
+    demo.start();
+    console.log('Nobody nearby for ' + demoIdleMs / 1000 + ' s: demo mode on');
+  }, 250);
+  idleCheck.unref();
+
   arduino.on('line', line => {
-    if (!line.startsWith('2:')) second.readProximity(first.readTelemetry(line));
+    if (line.startsWith('2:')) return;
+    const cm = first.readTelemetry(line);
+    second.readProximity(cm);
+    watchForApproach(0, cm, second);
   });
   secondArduino.on('line', line => {
-    if (line.startsWith('2:')) first.readProximity(second.readTelemetry(line.slice(2)));
+    if (!line.startsWith('2:')) return;
+    const cm = second.readTelemetry(line.slice(2));
+    first.readProximity(cm);
+    watchForApproach(1, cm, first);
   });
 
   return createServer((request, response) => {
@@ -616,6 +666,17 @@ export function createServoServer(arduino, profilesFile = DEFAULT_PROFILES_FILE,
     if (pathname === '/profiles' || pathname.startsWith('/profiles/')) {
       return handleProfiles(request, response, url);
     }
+    // Any dashboard or app control counts as activity and restarts the idle timer.
+    if (request.method === 'POST') lastActivity = Date.now();
+    if (pathname === '/demo-delay') {
+      if (request.method !== 'POST') return reply(response, 404, 'Not found');
+      const seconds = Number(searchParams.get('value'));
+      if (!Number.isInteger(seconds) || seconds < 1 || seconds > MAX_DEMO_IDLE_SECONDS) {
+        return reply(response, 400, 'Enter a whole number of seconds from 1 to ' + MAX_DEMO_IDLE_SECONDS + '.');
+      }
+      demoIdleMs = seconds * 1000;
+      return reply(response, 204);
+    }
     if (pathname === '/demo') {
       if (request.method !== 'POST') return reply(response, 404, 'Not found');
       const value = searchParams.get('value');
@@ -637,11 +698,11 @@ export function createServoServer(arduino, profilesFile = DEFAULT_PROFILES_FILE,
     const flower = searchParams.get('flower');
     if (flower === '2') {
       if (second.summary().cm === null) return reply(response, 404, 'Flower 2 is unavailable.');
-      return second.handleRequest(request, response, url, ports, undefined, profileNamesByFlower, demo.active);
+      return second.handleRequest(request, response, url, ports, undefined, profileNamesByFlower, demoState());
     }
     if (flower !== null && flower !== '1') return reply(response, 400, 'Unknown flower.');
 
-    return first.handleRequest(request, response, url, ports, second, profileNamesByFlower, demo.active);
+    return first.handleRequest(request, response, url, ports, second, profileNamesByFlower, demoState());
   });
 }
 

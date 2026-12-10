@@ -55,6 +55,12 @@
   h2 { margin: 0; font-size: var(--text-section); font-weight: 600; line-height: 1.25; }
   .card h2 { font-size: 1.125rem; }
   .app-connection-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; inline-size: 100%; margin-block-end: 28px; }
+  .demo-control { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+  .demo-delay { display: inline-flex; align-items: center; gap: 6px; }
+  .demo-delay input { inline-size: 5em; border: 1px solid var(--dashboard-border); border-radius: 6px; padding: 6px; font-variant-numeric: tabular-nums; }
+  #demoFeedback:empty { display: none; }
+  #demoFeedback { flex-basis: 100%; }
+  #demoCountdown { font-variant-numeric: tabular-nums; }
   #demoToggle [data-slot="switch-content"] { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
   .sensor-header h2 { margin-block-end: 36px; }
   .servo-header { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 16px; }
@@ -222,7 +228,14 @@
         <section class="card app-connection" aria-labelledby="appConnectionHeading">
           <div class="app-connection-header">
             <h2 id="appConnectionHeading">Connect The Garden App</h2>
-            <div id="demoToggle"></div>
+            <div class="demo-control">
+              <div id="demoToggle"></div>
+              <label class="label demo-delay" for="demoDelay">Start after
+                <input id="demoDelay" type="number" min="1" max="3600" step="1" value="10" required aria-describedby="demoFeedback"> s
+              </label>
+              <span class="label" id="demoCountdown"></span>
+            </div>
+            <div class="label" id="demoFeedback" role="status"></div>
           </div>
           <p class="label">In the app, choose Scan QR code. Keep your phone and server on the same Wi-Fi.</p>
           <label id="connectionAddressPicker" class="label" hidden>
@@ -936,6 +949,49 @@
     demoPending = null;
   });
   let demoPending = null;
+  // Demo start delay: saved when the field loses focus or Enter is pressed.
+  const demoDelay = $('demoDelay'), demoFeedback = $('demoFeedback');
+  let demoDelayEdited = false, demoDelaySaving = false;
+  demoDelay.addEventListener('input', () => {
+    demoDelayEdited = true;
+    demoDelay.removeAttribute('aria-invalid');
+    demoFeedback.textContent = '';
+  });
+  demoDelay.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault();
+      demoDelay.blur();
+    }
+  });
+  demoDelay.addEventListener('blur', async () => {
+    if (!demoDelayEdited) return;
+    if (!demoDelay.validity.valid) {
+      demoDelay.setAttribute('aria-invalid', 'true');
+      demoFeedback.textContent = 'Enter a whole number of seconds from 1 to 3600.';
+      return;
+    }
+    demoDelaySaving = true;
+    try {
+      const response = await fetch('/demo-delay?value=' + demoDelay.valueAsNumber, { method: 'POST' });
+      if (response.ok) demoDelayEdited = false;
+      else demoFeedback.textContent = await response.text();
+    } catch {
+      demoFeedback.textContent = 'Could not reach the server. Check your connection and try again.';
+    }
+    demoDelaySaving = false;
+  });
+  function showDemoDelay(seconds) {
+    if (!Number.isFinite(seconds) || demoDelayEdited || demoDelaySaving
+        || document.activeElement === demoDelay || demoDelay.valueAsNumber === seconds) return;
+    demoDelay.value = seconds;
+  }
+  function showDemoCountdown(state) {
+    const ms = state?.demoStartsInMs;
+    const text = state?.demo ? 'Running'
+      : Number.isFinite(ms) ? 'Starts in ' + Math.ceil(ms / 1000) + ' s'
+      : '';
+    if ($('demoCountdown').textContent !== text) $('demoCountdown').textContent = text;
+  }
   const flower2Controls = $('flower2Controls');
 
   async function poll() {
@@ -961,8 +1017,11 @@
       if (!state.flower2) $('distanceLimits2').hidden = true;
       second.update(state.flower2, state, secondRevision, now);
       setDemo(demoPending ?? Boolean(state.demo));
+      showDemoCountdown(state);
+      showDemoDelay(state.demoDelaySeconds);
     } catch (error) {
       setDemo(false, false);
+      showDemoCountdown(null);
       serverOffline = true;
       showPortStatus();
       first.offline();
