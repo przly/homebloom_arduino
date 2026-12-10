@@ -1,7 +1,7 @@
 import React from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
-import { Button, Chip, Slider, ToggleButton, ToggleButtonGroup } from '@heroui/react';
+import { Button, Chip, Slider, Switch, ToggleButton, ToggleButtonGroup } from '@heroui/react';
 import { Maximize2, Minimize2 } from 'lucide-react';
 import QRCode from 'qrcode';
 
@@ -48,6 +48,28 @@ export async function mountAppConnection() {
   } catch {
     status.textContent = 'Couldn’t load the server address. Reload to try again.';
   }
+}
+
+export function mountDemoToggle(slot, onChange) {
+  const root = createRoot(slot);
+  let on = null, disabled = true;
+  function render() {
+    root.render(
+      <Switch isSelected={Boolean(on)} isDisabled={disabled} onChange={next => { on = next; render(); onChange(next); }}>
+        <Switch.Content>
+          <Switch.Control><Switch.Thumb /></Switch.Control>
+          <span className="label">Demo mode</span>
+        </Switch.Content>
+      </Switch>
+    );
+  }
+  render();
+  return function setDemo(next, available = true) {
+    if (next === on && !available === disabled) return;
+    on = next;
+    disabled = !available;
+    render();
+  };
 }
 
 export function mountArduinoStatus(slot) {

@@ -21,6 +21,7 @@ const DEFAULT_SERVO_SPEED = 30;
 const SERIAL_BAUD_RATE = 115200;
 const SERIAL_BOOT_MS = 2000;
 const SERIAL_RETRY_MS = 1000;
+const DEMO_STEP_MS = 4000;
 const PROFILE_BODY_LIMIT = 3 * 1024 * 1024;
 const PROFILE_ONLINE_MS = 15_000;
 const PROFILE_EXPIRY_MS = 10 * 60_000;
@@ -65,7 +66,8 @@ function profileId(value) {
 function readProfile(value) {
   const name = typeof value?.name === 'string' ? value.name.trim() : '';
   if (!name || name.length > 200 || [...name].length > 100) return null;
-  const { place, photo } = value;
+  const { place, photo, flower } = value;
+  if (flower !== undefined && flower !== 1 && flower !== 2) return null;
   if (!Number.isInteger(place?.id) || typeof place.name !== 'string'
       || !Number.isFinite(place.latitude) || Math.abs(place.latitude) > 90
       || !Number.isFinite(place.longitude) || Math.abs(place.longitude) > 180) return null;
@@ -86,32 +88,50 @@ function readProfile(value) {
         || bytes.toString('base64') !== photo) return null;
   }
   const photoVersion = bytes ? createHash('sha256').update(bytes).digest('hex').slice(0, 12) : null;
-  return { name, place: location, photo: bytes, photoVersion };
+  return { name, flower, place: location, photo: bytes, photoVersion };
 }
 
-function loadProfiles(file) {
+function loadProfiles(file, onMigration) {
   let contents;
   try {
     contents = readFileSync(file, 'utf8');
   } catch (error) {
     if (error.code !== 'ENOENT') console.error('Could not read profiles:', error.message);
-    return new Map();
+    return { profiles: new Map(), removed: new Set() };
   }
 
   try {
-    const records = JSON.parse(contents);
+    const data = JSON.parse(contents);
+    const { profiles: records, removed: ids } = Array.isArray(data) ? { profiles: data, removed: [] } : data;
+    if (!Array.isArray(ids)) throw new Error('Invalid removed list');
+    const removed = new Set();
+    for (const value of ids) {
+      const id = profileId(value);
+      if (!id || removed.has(id)) throw new Error('Invalid removed ID');
+      removed.add(id);
+    }
     if (!Array.isArray(records) || records.length > 2) throw new Error('Invalid profile list');
     const profiles = new Map();
+    const available = new Set([1, 2]);
     for (const record of records) {
       const id = profileId(record?.id);
       const profile = readProfile(record);
       const lastSeen = record?.lastSeen;
-      if (!id || !profile || profiles.has(id) || !Number.isSafeInteger(lastSeen) || lastSeen < 0) {
+      if (!id || !profile || removed.has(id) || profiles.has(id) || !Number.isSafeInteger(lastSeen) || lastSeen < 0) {
         throw new Error('Invalid stored profile');
+      }
+      if (profile.flower !== undefined && !available.delete(profile.flower)) {
+        throw new Error('Duplicate stored flower');
       }
       profiles.set(id, { ...profile, lastSeen, seenSinceStartup: false });
     }
-    return profiles;
+    for (const profile of profiles.values()) {
+      if (profile.flower !== undefined) continue;
+      profile.flower = available.values().next().value;
+      available.delete(profile.flower);
+      onMigration();
+    }
+    return { profiles, removed };
   } catch (error) {
     console.error('Could not load profiles:', error.message);
     try {
@@ -119,7 +139,7 @@ function loadProfiles(file) {
     } catch (backupError) {
       console.error('Could not move corrupt profiles aside:', backupError.message);
     }
-    return new Map();
+    return { profiles: new Map(), removed: new Set() };
   }
 }
 
@@ -151,30 +171,35 @@ function receiveProfile(request, response, onProfile) {
 }
 
 function createProfileHandler(file) {
-  const profiles = loadProfiles(file);
+  let migrated = false;
+  const { profiles, removed } = loadProfiles(file, () => { migrated = true; });
   let saves = Promise.resolve();
 
   function save() {
     saves = saves.then(async () => {
-      const records = Array.from(profiles, ([id, { name, place, photo, lastSeen }]) =>
-        ({ id, name, place, photo: photo?.toString('base64') ?? null, lastSeen }));
-      await writeFile(file + '.tmp', JSON.stringify(records));
+      const records = Array.from(profiles, ([id, { name, flower, place, photo, lastSeen }]) =>
+        ({ id, name, flower, place, photo: photo?.toString('base64') ?? null, lastSeen }));
+      await writeFile(file + '.tmp', JSON.stringify({ profiles: records, removed: [...removed] }));
       await rename(file + '.tmp', file);
     }).catch(error => console.error('Could not save profiles:', error.message));
     return saves;
   }
 
-  return function handleProfiles(request, response, { pathname, searchParams }) {
+  if (migrated) save();
+
+  function handleProfiles(request, response, { pathname, searchParams }) {
     const { method } = request;
     if (pathname === '/profiles') {
       if (method !== 'GET') return reply(response, 405, 'Method not allowed');
       const id = profileId(searchParams.get('id'));
       if (!id) return reply(response, 400, 'Invalid profile ID');
+      if (removed.has(id)) return reply(response, 410, 'Removed from garden');
       const now = Date.now();
       const caller = profiles.get(id);
       if (caller) Object.assign(caller, { lastSeen: now, seenSinceStartup: true });
-      const list = Array.from(profiles, ([id, { name, place, photoVersion, lastSeen, seenSinceStartup }]) =>
-        ({ id, name, place, photoVersion, online: seenSinceStartup && now - lastSeen < PROFILE_ONLINE_MS }));
+      const list = Array.from(profiles, ([id, { name, flower, place, photoVersion, lastSeen, seenSinceStartup }]) =>
+        ({ id, name, flower, place, photoVersion, online: seenSinceStartup && now - lastSeen < PROFILE_ONLINE_MS }));
+      list.sort((a, b) => a.flower - b.flower);
       return reply(response, 200, JSON.stringify(list), 'application/json');
     }
 
@@ -188,22 +213,50 @@ function createProfileHandler(file) {
       return photo ? reply(response, 200, photo, 'image/jpeg') : reply(response, 404, 'Photo not found');
     }
     if (method === 'DELETE') {
+      if (searchParams.has('by')) {
+        if (!profiles.has(id)) return reply(response, 404, 'Profile not found');
+        const remover = profileId(searchParams.get('by'));
+        if (remover === id || !profiles.has(remover)) return reply(response, 400, 'Invalid remover');
+        removed.add(id);
+      } else {
+        removed.delete(id);
+      }
       profiles.delete(id);
       return save().then(() => reply(response, 204));
     }
     if (method !== 'PUT') return reply(response, 405, 'Method not allowed');
 
+    if (removed.has(id)) return reply(response, 410, 'Removed from garden');
     return receiveProfile(request, response, profile => {
+      // The other phone may have removed this profile while the body was arriving.
+      if (removed.has(id)) return reply(response, 410, 'Removed from garden');
       const now = Date.now();
-      if (!profiles.has(id) && profiles.size >= 2) {
-        const [oldestId, oldest] = [...profiles].sort((a, b) => a[1].lastSeen - b[1].lastSeen)[0];
+      let flower = profile.flower ?? profiles.get(id)?.flower;
+      const entries = [...profiles];
+      if (flower !== undefined) {
+        const owner = entries.find(([otherId, other]) => otherId !== id && other.flower === flower);
+        if (owner) {
+          if (now - owner[1].lastSeen <= PROFILE_EXPIRY_MS) return reply(response, 409, 'Flower taken');
+          profiles.delete(owner[0]);
+        }
+      } else if (profiles.size >= 2) {
+        const [oldestId, oldest] = entries.sort((a, b) => a[1].lastSeen - b[1].lastSeen)[0];
         if (now - oldest.lastSeen <= PROFILE_EXPIRY_MS) return reply(response, 409, 'Profile limit reached');
+        flower = oldest.flower;
         profiles.delete(oldestId);
+      } else {
+        flower = entries.some(([, other]) => other.flower === 1) ? 2 : 1;
       }
-      profiles.set(id, { ...profile, lastSeen: now, seenSinceStartup: true });
+      profiles.set(id, { ...profile, flower, lastSeen: now, seenSinceStartup: true });
       return save().then(() => reply(response, 204));
     });
-  };
+  }
+
+  function profileNamesByFlower() {
+    return Object.fromEntries(Array.from(profiles.values(), ({ flower, name }) => [flower, name]));
+  }
+
+  return { handleProfiles, profileNamesByFlower };
 }
 
 function createFlowerController(writeCommand, isConnected) {
@@ -363,13 +416,13 @@ function createFlowerController(writeCommand, isConnected) {
     return { ...summary(), distance: distanceSnapshot(now), flowerAngles, closeRemainingMs };
   }
 
-  function handleRequest(request, response, { pathname, searchParams }, ports, second) {
+  function handleRequest(request, response, { pathname, searchParams }, ports, second, profileNamesByFlower, demo = false) {
     if (request.method === 'GET' && pathname === '/state') {
       const now = performance.now();
       const secondState = second?.snapshot(now);
       const flower2 = secondState?.cm != null ? secondState : undefined;
       return reply(response, 200, JSON.stringify({
-        ...snapshot(now), revision, flower2, ports,
+        ...snapshot(now), revision, flower2, ports, profileNames: profileNamesByFlower(), demo,
       }), 'application/json');
     }
     if (request.method !== 'POST') return reply(response, 404, 'Not found');
@@ -459,7 +512,64 @@ function createFlowerController(writeCommand, isConnected) {
     }).catch(error => console.error(error));
   }
 
-  return { readTelemetry, readProximity, summary, snapshot, handleRequest };
+  // Demo mode: move straight to fully open or fully closed, outside Proximity.
+  function demoMove(open) {
+    writes = writes.then(async () => {
+      if (!isConnected()) return;
+      calibratedAuto = false;
+      state.auto = false;
+      await writeCommand(String(open !== reversedOpening ? servoLimit : SERVO_MIN_ANGLE));
+    }).catch(error => console.error('Demo mode:', error.message));
+  }
+
+  function wasProximity() {
+    return calibratedAuto;
+  }
+
+  // Leave demo mode in the mode the flower had before it started.
+  function endDemo(proximity) {
+    writes = writes.then(() => {
+      calibratedAuto = proximity;
+      lastAutoAngle = null;
+      lastAutoUpdate = -Infinity;
+      if (proximity) queueAutoUpdate();
+    });
+  }
+
+  return { readTelemetry, readProximity, summary, snapshot, handleRequest, demoMove, wasProximity, endDemo };
+}
+
+// The flowers take turns: one opens while the other closes, then they swap.
+function createDemo(flowers) {
+  let timer = null;
+  let firstOpens = true;
+  let previousModes = [];
+
+  function step() {
+    const active = flowers();
+    active.forEach((flower, index) => flower.demoMove(index === 0 ? firstOpens : !firstOpens));
+    firstOpens = !firstOpens;
+  }
+
+  return {
+    get active() { return timer !== null; },
+    start() {
+      if (timer) return;
+      previousModes = flowers().map(flower => [flower, flower.wasProximity()]);
+      firstOpens = true;
+      step();
+      timer = setInterval(step, DEMO_STEP_MS);
+      timer.unref();
+    },
+    // restore = false when a control press on a flower ends the demo: that press sets the mode.
+    stop(restore = true) {
+      if (!timer) return;
+      clearInterval(timer);
+      timer = null;
+      if (restore) for (const [flower, proximity] of previousModes) flower.endDemo(proximity);
+      previousModes = [];
+    },
+  };
 }
 
 function writeSerial(arduino, command) {
@@ -470,10 +580,11 @@ function writeSerial(arduino, command) {
 }
 
 export function createServoServer(arduino, profilesFile = DEFAULT_PROFILES_FILE, secondArduino = arduino) {
-  const handleProfiles = createProfileHandler(profilesFile instanceof URL ? fileURLToPath(profilesFile) : profilesFile);
+  const { handleProfiles, profileNamesByFlower } = createProfileHandler(profilesFile instanceof URL ? fileURLToPath(profilesFile) : profilesFile);
   const first = createFlowerController(command => writeSerial(arduino, command), () => arduino.isOpen);
   const second = createFlowerController(command => writeSerial(secondArduino, '2:' + command), () => secondArduino.isOpen);
   const boards = [...new Set([arduino, secondArduino])];
+  const demo = createDemo(() => second.summary().cm === null ? [first] : [first, second]);
   arduino.on('line', line => {
     if (!line.startsWith('2:')) second.readProximity(first.readTelemetry(line));
   });
@@ -505,6 +616,16 @@ export function createServoServer(arduino, profilesFile = DEFAULT_PROFILES_FILE,
     if (pathname === '/profiles' || pathname.startsWith('/profiles/')) {
       return handleProfiles(request, response, url);
     }
+    if (pathname === '/demo') {
+      if (request.method !== 'POST') return reply(response, 404, 'Not found');
+      const value = searchParams.get('value');
+      if (value === 'on') demo.start();
+      else if (value === 'off') demo.stop();
+      else return reply(response, 400, 'value must be on or off');
+      return reply(response, 204);
+    }
+    // Choosing a mode or an angle for a flower ends the demo.
+    if (request.method === 'POST' && (pathname === '/mode' || pathname === '/angle')) demo.stop();
     const ports = pathname === '/state' && request.method === 'GET'
       ? boards.map((board, index) => ({
         path: board.path,
@@ -516,11 +637,11 @@ export function createServoServer(arduino, profilesFile = DEFAULT_PROFILES_FILE,
     const flower = searchParams.get('flower');
     if (flower === '2') {
       if (second.summary().cm === null) return reply(response, 404, 'Flower 2 is unavailable.');
-      return second.handleRequest(request, response, url, ports);
+      return second.handleRequest(request, response, url, ports, undefined, profileNamesByFlower, demo.active);
     }
     if (flower !== null && flower !== '1') return reply(response, 400, 'Unknown flower.');
 
-    return first.handleRequest(request, response, url, ports, second);
+    return first.handleRequest(request, response, url, ports, second, profileNamesByFlower, demo.active);
   });
 }
 

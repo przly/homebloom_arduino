@@ -54,7 +54,8 @@
   h1 { margin: 0; font-size: var(--text-title); font-weight: 700; line-height: 1.2; letter-spacing: -0.02em; }
   h2 { margin: 0; font-size: var(--text-section); font-weight: 600; line-height: 1.25; }
   .card h2 { font-size: 1.125rem; }
-  .app-connection > h2 { margin-block-end: 28px; }
+  .app-connection-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; inline-size: 100%; margin-block-end: 28px; }
+  #demoToggle [data-slot="switch-content"] { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
   .sensor-header h2 { margin-block-end: 36px; }
   .servo-header { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 16px; }
   .mode-controls { margin-inline-start: auto; }
@@ -219,12 +220,17 @@
           <div id="status" aria-live="polite"></div>
         </section>
         <section class="card app-connection" aria-labelledby="appConnectionHeading">
-          <h2 id="appConnectionHeading">Connect The Garden App</h2>
+          <div class="app-connection-header">
+            <h2 id="appConnectionHeading">Connect The Garden App</h2>
+            <div id="demoToggle"></div>
+          </div>
           <p class="label">In the app, choose Scan QR code. Keep your phone and server on the same Wi-Fi.</p>
           <label id="connectionAddressPicker" class="label" hidden>
             Server address
             <select id="connectionAddress"></select>
           </label>
+          <div class="label">Flower 1 · <strong id="profileName1">—</strong></div>
+          <div class="label">Flower 2 · <strong id="profileName2">—</strong></div>
           <canvas id="connectionQR" role="img" aria-label="Garden server connection QR code" hidden></canvas>
           <div class="label" role="status" id="connectionStatus">Loading server address…</div>
         </section>
@@ -366,7 +372,7 @@
 <script type="module">
   import {
     mountAppConnection, mountChartToggle, mountControls, mountEndpointChip, mountModeGroup,
-    mountProximitySlider, mountSlider, mountSpeedPresets, mountArduinoStatus,
+    mountProximitySlider, mountSlider, mountSpeedPresets, mountArduinoStatus, mountDemoToggle,
   } from "/ui/controls.js";
   mountControls();
   mountAppConnection();
@@ -921,6 +927,15 @@
   const first = mountFlowerControls('', firstChart, secondChart);
   const second = mountFlowerControls('2', secondChart, firstChart);
   const flower2Sensor = $('flower2Sensor');
+  // Demo mode: the flowers take turns opening and closing (run by the server).
+  const setDemo = mountDemoToggle($('demoToggle'), async on => {
+    demoPending = on;
+    try {
+      await fetch('/demo?value=' + (on ? 'on' : 'off'), { method: 'POST' });
+    } catch {}
+    demoPending = null;
+  });
+  let demoPending = null;
   const flower2Controls = $('flower2Controls');
 
   async function poll() {
@@ -936,13 +951,18 @@
       }
       const now = performance.now();
       serverOffline = false;
+      for (const flower of [1, 2]) {
+        $('profileName' + flower).textContent = state.profileNames?.[flower] ?? 'Unassigned';
+      }
       ports = state.ports ?? [];
       showPortStatus();
       first.update(state, state.flower2, firstRevision, now);
       flower2Sensor.hidden = flower2Controls.hidden = !state.flower2;
       if (!state.flower2) $('distanceLimits2').hidden = true;
       second.update(state.flower2, state, secondRevision, now);
+      setDemo(demoPending ?? Boolean(state.demo));
     } catch (error) {
+      setDemo(false, false);
       serverOffline = true;
       showPortStatus();
       first.offline();
