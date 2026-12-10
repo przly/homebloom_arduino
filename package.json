@@ -11,7 +11,8 @@
     "dev": "node --watch-path=server.js server.js --dev",
     "build": "esbuild ui/controls.jsx --bundle --format=esm --minify --outfile=dist/controls.js && tailwindcss -i ui/styles.css -o dist/styles.css --minify",
     "prestart": "npm run build",
-    "predev": "npm run build"
+    "predev": "npm run build",
+    "build:esp32": "npm run build && node tools/esp32-assets.mjs"
   },
   "dependencies": {
     "@heroui/react": "^3.2.8",
